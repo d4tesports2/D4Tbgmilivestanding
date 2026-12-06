@@ -2274,7 +2274,7 @@ function applyPlayerStatusLayout(layout){
     if(legend) legend.hidden = false;
 }
 
-function renderWinChances(chances, layout, teamLogos){
+function renderWinChances(chances, layout, teamLogos, players){
     let box = document.getElementById("winChance");
     if(!box) return;
     if(!layout.show_win_chance || !Array.isArray(chances) || chances.length < 2 || chances.length > 4){
@@ -2285,7 +2285,7 @@ function renderWinChances(chances, layout, teamLogos){
         <div class="win-card">
             <div class="win-card-main">
                 ${logoImgTag("win-logo", item, teamLogos)}
-                <div class="win-bars">${aliveBars(item.alive || 0)}</div>
+                <div class="win-bars">${aliveBars(item, players)}</div>
             </div>
             <div class="win-label">WWCD - ${item.win_percent || 0}%</div>
         </div>
@@ -2427,7 +2427,7 @@ if (incomingLayout) {
 let layout = normalizeLayout(incomingLayout || defaultOverlayLayout);
     const teamLogos = data.team_logos || {};
     // Render Win Chance first so Top 4 auto-hide follows its real visibility.
-    renderWinChances(data.win_chances || [], layout, teamLogos);
+    renderWinChances(data.win_chances || [], layout, teamLogos, data.players);
     layout = applyOverlayLayout(layout, tableAliveTeams(data));
     applyPlayerStatusLayout(layout);
     let previousPositions = getRowPositions();
