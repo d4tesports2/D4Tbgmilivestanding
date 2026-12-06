@@ -1180,7 +1180,7 @@ body[data-match-font="lobster"]{ --match-font:'Lobster', cursive; }
     </div>
 
     <div id="teams"></div>
-    <div id="statusLegend" hidden aria-label="Player status legend">
+    <div id="statusLegend" aria-label="Player status legend">
         <span class="status-legend-item"><i class="status-legend-bar alive"></i>ALIVE</span>
         <span class="status-legend-item"><i class="status-legend-bar finished"></i>FINISHED</span>
         <span class="status-legend-item"><i class="status-legend-bar recalled"></i>RECALLED</span>
@@ -2271,7 +2271,7 @@ function applyPlayerStatusLayout(layout){
     const table = document.querySelector(".container");
     if(table) table.dataset.recallMode = recallMode ? "true" : "false";
     const legend = document.getElementById("statusLegend");
-    if(legend) legend.hidden = !recallMode;
+    if(legend) legend.hidden = false;
 }
 
 function renderWinChances(chances, layout, teamLogos){
