@@ -17,6 +17,9 @@
     --counter-bar-height:34px;
     --status-bar-active:#00ff9d;
     --status-bar-finished:#ef4444;
+    --status-bar-recalled:#22d3ee;
+    --status-bar-alive-after-recall:#22d3ee;
+    --status-bar-unknown:#9ca3af;
     --top5-card-bg: linear-gradient(90deg,rgba(57, 0, 117, 1) 0%, rgba(89, 0, 153, 1) 52%, rgba(75, 0, 130, 1) 100%);
     --popup-bg: linear-gradient(90deg,#7c3aed,#9333ea);
     --data-left-bg:#f7f7f2;
@@ -754,6 +757,18 @@ body[data-match-font="lobster"]{ --match-font:'Lobster', cursive; }
 .row.finished .bar{
     background:var(--status-bar-finished);
 }
+#teams .alive-box .bar.player-status-alive{background:var(--status-bar-active)!important;}
+#teams .alive-box .bar.player-status-finished{background:var(--status-bar-finished)!important;}
+#teams .alive-box .bar.player-status-recalled{background:var(--status-bar-recalled)!important;}
+#teams .alive-box .bar.player-status-alive-after-recall{background:var(--status-bar-alive-after-recall)!important;}
+#teams .alive-box .bar.player-status-unknown{background:var(--status-bar-unknown)!important;}
+.container[data-recall-mode="false"] #teams .alive-box .bar.player-status-recalled,
+.container[data-recall-mode="false"] #teams .alive-box .bar.player-status-alive-after-recall{background:var(--status-bar-active)!important;}
+#statusLegend{display:flex;align-items:center;justify-content:space-between;gap:4px;width:100%;padding:5px 8px;box-sizing:border-box;background:rgba(3,7,18,.96);color:#f8fafc;font-size:10px;font-weight:800;}
+#statusLegend[hidden]{display:none;}
+.status-legend-item{display:inline-flex;align-items:center;gap:3px;white-space:nowrap;}
+.status-legend-bar{display:inline-block;width:11px;height:5px;border-radius:2px;}
+.status-legend-bar.alive{background:var(--status-bar-active);}.status-legend-bar.finished{background:var(--status-bar-finished);}.status-legend-bar.recalled{background:var(--status-bar-recalled);}
 
 .container[data-data-color-mode="split"] .row [data-col="rank"],
 .container[data-data-color-mode="split"] .row [data-col="team"]{
@@ -1165,6 +1180,11 @@ body[data-match-font="lobster"]{ --match-font:'Lobster', cursive; }
     </div>
 
     <div id="teams"></div>
+    <div id="statusLegend" hidden aria-label="Player status legend">
+        <span class="status-legend-item"><i class="status-legend-bar alive"></i>ALIVE</span>
+        <span class="status-legend-item"><i class="status-legend-bar finished"></i>FINISHED</span>
+        <span class="status-legend-item"><i class="status-legend-bar recalled"></i>RECALLED</span>
+    </div>
 </div>
 </div>
 
@@ -2206,12 +2226,52 @@ function logoImgTag(className, row, teamLogos){
     variants = variants.filter((value, index, arr)=>value && arr.indexOf(value) === index);
     return `<img class="${className}" src="${variants[0]}" data-index="0" data-variants='${JSON.stringify(variants)}' onerror="logoFallback(this)">`;
 }
-function aliveBars(n){
-    let h="";
-    for(let i=0;i<4;i++){
-        h+=`<div class="bar ${i<n?'active':''}"></div>`;
+function playerDisplayStatus(player){
+    const status = String(player.display_status || "").trim().toUpperCase();
+    if(["FINISHED", "RECALLED", "ALIVE_AFTER_RECALL", "ALIVE", "UNKNOWN"].includes(status)) return status;
+    if(player.finish || String(player.status || "").toLowerCase() === "finished") return "FINISHED";
+    if(player.alive === true || String(player.status || "").toLowerCase() === "alive"){
+        return player.has_been_recalled ? "ALIVE_AFTER_RECALL" : "ALIVE";
     }
-    return h;
+    return "UNKNOWN";
+}
+function playerTeamKey(player){
+    if(player.team_no !== undefined && player.team_no !== null && String(player.team_no).trim()) return "number:" + String(player.team_no);
+    return "name:" + String(player.team || player.team_name || "").trim().toLowerCase();
+}
+function aliveBars(team, players){
+    // Win-chance cards still pass a numeric alive count; retain their legacy bars.
+    if(typeof team !== "object" || team === null){
+        let count = Number(team) || 0, legacy = "";
+        for(let i=0;i<4;i++) legacy += `<div class="bar ${i<count?'active':''}"></div>`;
+        return legacy;
+    }
+    const teamKey = playerTeamKey(team), byPosition = new Map();
+    (Array.isArray(players) ? players : []).forEach(player=>{
+        if(!player || playerTeamKey(player) !== teamKey) return;
+        const pos = Number(player.position);
+        if(Number.isInteger(pos) && pos >= 1 && pos <= 4 && !byPosition.has(pos)) byPosition.set(pos, player);
+    });
+    let html = "";
+    for(let pos=1;pos<=4;pos++){
+        const player = byPosition.get(pos), status = player ? playerDisplayStatus(player) : "UNKNOWN";
+        const cls = status === "FINISHED" ? "finished" : status === "RECALLED" ? "recalled" : status === "ALIVE_AFTER_RECALL" ? "alive-after-recall" : status === "ALIVE" ? "alive" : "unknown";
+        const active = ["ALIVE","RECALLED","ALIVE_AFTER_RECALL"].includes(status) ? " active" : "";
+        html += `<div class="bar player-status-${cls}${active}" data-position="${pos}" title="${status}"></div>`;
+    }
+    return html;
+}
+function applyPlayerStatusLayout(layout){
+    const raw = layout && typeof layout === "object" ? layout : {};
+    const recalled = String(raw.recalled_status_bar_color || "#22d3ee");
+    const afterRecall = String(raw.alive_after_recall_status_bar_color || "#22d3ee");
+    const recallMode = raw.recall_mode === true || String(raw.recall_mode).toLowerCase() === "true" || raw.recall_mode === 1;
+    document.documentElement.style.setProperty("--status-bar-recalled", recalled);
+    document.documentElement.style.setProperty("--status-bar-alive-after-recall", afterRecall);
+    const table = document.querySelector(".container");
+    if(table) table.dataset.recallMode = recallMode ? "true" : "false";
+    const legend = document.getElementById("statusLegend");
+    if(legend) legend.hidden = !recallMode;
 }
 
 function renderWinChances(chances, layout, teamLogos){
@@ -2369,6 +2429,7 @@ let layout = normalizeLayout(incomingLayout || defaultOverlayLayout);
     // Render Win Chance first so Top 4 auto-hide follows its real visibility.
     renderWinChances(data.win_chances || [], layout, teamLogos);
     layout = applyOverlayLayout(layout, tableAliveTeams(data));
+    applyPlayerStatusLayout(layout);
     let previousPositions = getRowPositions();
 
     // ðŸ”¥ MATCH NO UPDATE (ONLY ADDITION)
@@ -2468,7 +2529,7 @@ let layout = normalizeLayout(incomingLayout || defaultOverlayLayout);
             <div data-col="kills">${t.kills||0}</div>
             <div data-col="total">${teamTP(t)!=null ? teamTP(t) : "&mdash;"}</div>
             <div data-col="status" class="alive-box">
-                ${aliveBars(isFinished ? 0 : (Number(t.alive)||0))}
+                ${aliveBars(t, data.players)}
             </div>
         </div>`;
     });
