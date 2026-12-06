@@ -1141,6 +1141,10 @@ body[data-match-font="lobster"]{ --match-font:'Lobster', cursive; }
             <span class="counter-label">TEAMS</span>
             <span class="counter-value" id="aliveTeamsCount">0</span>
         </div>
+        <div class="counter-item">
+            <span class="counter-label">TEAM # FIN</span>
+            <span class="counter-value" id="finishedTeamsCount">0</span>
+        </div>
     </div>
 
     <!-- MATCH BAR -->
@@ -1164,37 +1168,74 @@ body[data-match-font="lobster"]{ --match-font:'Lobster', cursive; }
 </div>
 </div>
 
+<div id="overlayStatus" aria-live="polite" style="position:fixed;left:12px;bottom:12px;z-index:99999;padding:6px 10px;border-radius:10px;background:rgba(0,0,0,.55);color:#fff;font:600 12px/1.2 'Segoe UI',Arial,sans-serif;letter-spacing:.3px;pointer-events:none;display:none;">CONNECTING</div>
 <script>
 
-const DEFAULT_KEY_HASH = "4616145c6587514d9ac9e65c39beaca76e40baf7d182dd7d5de92dbfea304676";
+// Option A (approved): simple overlay backend used by existing Main PC producer.
+// Producer posts:  POST https://overlay-server-in1h.onrender.com/update/{KEY_HASH}
+// Frontend reads: GET  https://overlay-server-in1h.onrender.com/data/{KEY_HASH}?key=... uses same key.
+const OVERLAY_API_BASE = "https://overlay-server-in1h.onrender.com";
 
-function readOverlayKey(){
+// Optional explicit override via ?live=<url> (debug/local only).
+function readLiveUrl(){
     let searchParams = new URLSearchParams(window.location.search || "");
-    let key = searchParams.get("key");
-    if(key) return key.trim();
-
-    let hash = (window.location.hash || "").replace(/^#/, "").trim();
-    if(hash){
-        let hashParams = new URLSearchParams(hash.replace(/^\?/, ""));
-        key = hashParams.get("key") || hashParams.get("customer") || hashParams.get("customer_key");
-        if(key) return key.trim();
-        if(/^[a-f0-9]{32,128}$/i.test(hash)) return hash;
-    }
-
-    return DEFAULT_KEY_HASH;
+    let live = (searchParams.get("live") || "").trim();
+    if(live) return live;
+    return null;
 }
 
-const KEY_HASH = readOverlayKey();
+// Customer key isolation: ?key=<CUSTOMER_KEY> (never hardcoded).
+function readCustomerKey(){
+    let searchParams = new URLSearchParams(window.location.search || "");
+    let key = (searchParams.get("key") || "").trim();
+    if(key) return key;
+    return "";
+}
 
-const SERVER_URL = "https://overlay-server-in1h.onrender.com";
 const IS_FILE_OVERLAY = window.location.protocol === "file:";
 const IS_LOCAL_OVERLAY = ["localhost", "127.0.0.1"].includes(window.location.hostname);
-const API_BASE_URL = IS_LOCAL_OVERLAY
-    ? "/live.json"
-    : KEY_HASH
-    ? `${SERVER_URL}/data/${KEY_HASH}`
-    : `${SERVER_URL}/data`;
+const CUSTOMER_KEY = readCustomerKey();
+
+// Resolve data source:
+// 1) explicit ?live=<url> override (if provided)
+// 2) local dev server (localhost) -> local /data/{key} when key present, else /data
+// 3) public GitHub Pages -> overlay-server-in1h /data/{key}
+let resolvedLiveUrl = readLiveUrl();
+let missingKey = false;
+if(!resolvedLiveUrl){
+    if(CUSTOMER_KEY){
+        let base = IS_LOCAL_OVERLAY ? window.location.origin : OVERLAY_API_BASE;
+        resolvedLiveUrl = base.replace(/\/$/, "") + "/data/" + encodeURIComponent(CUSTOMER_KEY);
+    } else if(IS_LOCAL_OVERLAY){
+        // Local/dev convenience only; public page requires ?key=.
+        resolvedLiveUrl = window.location.origin.replace(/\/$/, "") + "/data";
+    } else {
+        missingKey = true;
+        resolvedLiveUrl = "";
+    }
+}
+const API_BASE_URL = resolvedLiveUrl;
 const FINISH_POPUP_STORAGE_KEY = "d4t_finish_popups_v1";
+
+function setOverlayStatus(state, detail){
+    let el = document.getElementById("overlayStatus");
+    if(!el) return;
+    let text = state || "";
+    if(detail) text += " - " + detail;
+    el.textContent = text;
+    // Keep hidden when LIVE to preserve existing overlay design; show for other states.
+    el.style.display = (state && state !== "LIVE") ? "block" : "none";
+}
+function isEmptyLiveData(data){
+    if(!data || typeof data !== "object") return true;
+    const teams = Array.isArray(data.teams) ? data.teams : [];
+    const players = Array.isArray(data.players) ? data.players : [];
+    const top = Array.isArray(data.top_players) ? data.top_players : [];
+    const hasTeamData = teams.some(t => t && (t.team || t.team_name || t.name || Number(t.kills) || Number(t.total) || Number(t.alive) || Number(t.finished)));
+    const hasPlayerData = players.length > 0 || top.some(p => p && (p.name || p.player_name || p.team || Number(p.kills)));
+    const hasMatch = !!(data.match_no || data.alive_teams || data.remaining_players || data.finish);
+    return !(hasTeamData || hasPlayerData || hasMatch);
+}
 let lastFinished = null;
 let shownFinishedTeams = loadShownFinishedTeams();
 let popupQueue = [];
@@ -1573,7 +1614,7 @@ function shouldShowTable(layout, aliveTeams){
 
 function tableAliveTeams(data){
     const activeRows = Array.isArray(data && data.teams) ? data.teams.filter(team =>
-        Number(team.alive) > 0 && Number(team.finished) !== 1
+        Number(team.alive) > 0
     ).length : 0;
     // The team rows are authoritative for the Top-4 presentation when the
     // counter OCR is delayed or stale.  Do not override normal higher counts.
@@ -1950,6 +1991,12 @@ function rowKey(team){
     return String(team || "").replace(/[^a-zA-Z0-9_-]/g, "_");
 }
 
+function rowKeyTeam(t){
+    let teamNo = Number(t && t.team_no);
+    if(Number.isFinite(teamNo)) return "t" + teamNo;
+    return rowKey((t && (t.team_name || t.team)) || "");
+}
+
 function loadShownFinishedTeams(){
     try{
         return new Set(JSON.parse(localStorage.getItem(FINISH_POPUP_STORAGE_KEY) || "[]"));
@@ -2061,6 +2108,16 @@ function cleanTeamName(team){
     return String(team || "default").trim();
 }
 
+// Authoritative display name for a team/logo search: prefer team_name, then
+// the legacy .team string, then the numeric team_no as "Team<no>".
+function teamDisplayName(row){
+    if(!row) return "default";
+    if(row.team_name) return cleanTeamName(row.team_name);
+    if(row.team) return cleanTeamName(row.team);
+    if(row.team_no !== undefined && row.team_no !== null) return "Team" + row.team_no;
+    return "default";
+}
+
 function logoPath(base, name, ext){
     return base + encodeURIComponent(name).replace(/%2F/gi, "") + "." + ext;
 }
@@ -2069,20 +2126,37 @@ function getLogo(team){
     return getLogoVariants(team)[0];
 }
 
+function teamLogoBasePath(){
+    // live.json stores a lightweight logo filename (e.g. "Team1.png"); the
+    // overlay decides WHERE to load it from. Online the logo files live in the
+    // GitHub Pages logos/ directory; locally under data/logos. A full URL or
+    // data URL is used as-is.
+    return IS_LOCAL_OVERLAY ? "data/logos/" : "logos/";
+}
+
+function resolveTeamLogoRef(ref){
+    if(!ref) return "";
+    ref = String(ref);
+    if(/^(https?:)?\/\//.test(ref) || /^data:/.test(ref) || ref.indexOf("/") >= 0){
+        return ref;
+    }
+    return teamLogoBasePath() + ref;
+}
+
 function getTeamLogoUrl(row, teamLogos){
     teamLogos = teamLogos || {};
-    let team = row && row.team ? String(row.team) : "";
+    let team = teamDisplayName(row);
 
     if(team && teamLogos[team]){
-        return teamLogos[team];
+        return resolveTeamLogoRef(teamLogos[team]);
     }
     if(row && row.team_no !== undefined && row.team_no !== null && teamLogos["Team" + row.team_no]){
-        return teamLogos["Team" + row.team_no];
+        return resolveTeamLogoRef(teamLogos["Team" + row.team_no]);
     }
 
     let match = team.match(/\d+/);
     if(match && teamLogos["Team" + match[0]]){
-        return teamLogos["Team" + match[0]];
+        return resolveTeamLogoRef(teamLogos["Team" + match[0]]);
     }
 
     return "";
@@ -2095,7 +2169,7 @@ function getLogoVariants(team){
 
     let names = [name, noSpace, lowerNoSpace, name.toLowerCase(), name.toUpperCase()];
     let exts = ["png", "PNG", "jpg", "jpeg", "webp"];
-    let bases = ["logos/", "D4Tbgmilivestanding-web/logos/"];
+    let bases = ["logos/"];
     let variants = [];
 
     bases.forEach(base=>{
@@ -2124,7 +2198,7 @@ function logoFallback(img){
 }
 
 function logoImgTag(className, row, teamLogos){
-    let team = row && row.team ? row.team : row;
+    let team = teamDisplayName(row);
     let serverLogo = getTeamLogoUrl(row, teamLogos);
     let variants = getLogoVariants(team);
     if(serverLogo) variants.push(serverLogo);
@@ -2211,9 +2285,57 @@ function queuePopup(team, kills, aliveTeams, logoUrl){
 function hasRenderableData(data){
     return data && typeof data === "object" && Array.isArray(data.teams);
 }
+function normalizeOverlayData(raw){
+    // Graceful schema normalization (no fake values). Preserves existing fields.
+    const data = (raw && typeof raw === "object") ? raw : {};
+    const teamsIn = Array.isArray(data.teams) ? data.teams : [];
+    const teams = teamsIn.map((t, idx) => {
+        const team = (t && typeof t === "object") ? Object.assign({}, t) : {};
+        // Name compatibility: frontend uses team_name/team; producer may provide team.
+        if(!team.team_name && team.team) team.team_name = team.team;
+        if(!team.team && team.team_name) team.team = team.team_name;
+        // Slot/team number compatibility.
+        if(team.team_no == null && team.slot != null) team.team_no = team.slot;
+        // Numeric-safe defaults for display fields (missing stays missing/0 only where UI already expects number).
+        if(team.kills == null && team.finishes != null) team.kills = team.finishes;
+        if(team.total == null && team.points != null) team.total = team.points;
+        if(team.alive == null && team.alive_count != null) team.alive = team.alive_count;
+        // Keep existing rank if absent; render code computes row number.
+        return team;
+    });
+    const topPlayers = Array.isArray(data.top_players) ? data.top_players : (Array.isArray(data.top5) ? data.top5 : []);
+    const overlay = (data.overlay_layout && typeof data.overlay_layout === "object") ? data.overlay_layout : {};
+    return Object.assign({}, data, {
+        teams,
+        top_players: topPlayers,
+        players: Array.isArray(data.players) ? data.players : [],
+        finish_events: Array.isArray(data.finish_events) ? data.finish_events : [],
+        win_chances: Array.isArray(data.win_chances) ? data.win_chances : [],
+        team_logos: (data.team_logos && typeof data.team_logos === "object") ? data.team_logos : {},
+        overlay_layout: overlay,
+        match_no: (data.match_no != null ? data.match_no : (data.match != null ? data.match : 1))
+    });
+}
 function update(data){
     if(!hasRenderableData(data)){
         document.body.classList.add("ready");
+        setOverlayStatus("WAITING FOR LIVE DATA", "no valid teams payload");
+        return;
+    }
+    data = normalizeOverlayData(data);
+    if(isEmptyLiveData(data)){
+        // Render-safe empty state: keep layout/design, show no fake rows.
+        document.body.classList.add("ready");
+        setOverlayStatus("WAITING FOR LIVE DATA", "data endpoint returned empty/default JSON");
+        document.getElementById("teams").innerHTML = "";
+        const top5 = document.getElementById("top5");
+        if(top5) top5.innerHTML = "";
+        const mt = document.getElementById("matchText");
+        if(mt) mt.innerText = "MATCH -";
+        const wc = document.getElementById("winChanceBars");
+        if(wc) wc.innerHTML = "";
+        const wp = document.getElementById("winChancePanel");
+        if(wp) wp.style.display = "none";
         return;
     }
 
@@ -2222,6 +2344,7 @@ function update(data){
         alive_teams: data.alive_teams || "",
         match_no: data.match_no || 1,
         teams: data.teams || [],
+        players: data.players || [],
         win_chances: data.win_chances || [],
         top_players: data.top_players || [],
         finish_events: data.finish_events || [],
@@ -2256,43 +2379,96 @@ let layout = normalizeLayout(incomingLayout || defaultOverlayLayout);
     if(matchCounters){
         let counterPlayers = 0;
         let counterTeams = 0;
+        let counterFinTeams = 0;
         (data.teams || []).forEach((t)=>{
-            let aliveVal = t.finished ? 0 : (Number(t.alive) || 0);
+            let aliveVal = Number(t.alive) || 0;
             counterPlayers += aliveVal;
             if(aliveVal > 0) counterTeams++;
+            // A team is COMPLETELY finished only when team.alive === 0.
+            // team.finished is NEVER used here - individual finished players
+            // must not increment the TEAM # FIN counter.
+            if(Number(t.alive) === 0) counterFinTeams++;
         });
         let playersEl = document.getElementById("alivePlayersCount");
         let teamsEl = document.getElementById("aliveTeamsCount");
+        let finEl = document.getElementById("finishedTeamsCount");
         if(playersEl) playersEl.innerText = counterPlayers;
         if(teamsEl) teamsEl.innerText = counterTeams;
+        if(finEl) finEl.innerText = counterFinTeams;
     }
 
-    let teams = (data.teams || []).sort((a,b)=>{
-        if((b.total||0)!==(a.total||0)) return (b.total||0)-(a.total||0);
+    // Group the flat top-level players[] by their authoritative team_no so
+    // individual player status (player.alive/status/finish) can be used.
+    let playersByTeam = {};
+    (data.players || []).forEach(player=>{
+        let teamNo = Number(player.team_no);
+        if(!Number.isFinite(teamNo)) return;
+        (playersByTeam[teamNo] = playersByTeam[teamNo] || []).push(player);
+    });
 
-        let aliveA = a.finished?0:(a.alive||0);
-        let aliveB = b.finished?0:(b.alive||0);
+    // Real Total Points (TP) from the existing scoring system. Prefer the
+    // dedicated points field carried by the Main PC (`tp`); treat as available
+    // only when a genuine points value exists. NEVER reuse ALIVE/TOTAL.
+    function teamTP(t){
+        if(t==null) return null;
+        if(t.tp!=null) return Number(t.tp)||0;
+        if(t.points!=null) return Number(t.points)||0;
+        if(t.total_points!=null) return Number(t.total_points)||0;
+        if(t.placement!=null) return Number(t.placement)||0;
+        return null;
+    }
+    let tpTeams = (data.teams || []);
+    const tpEnabled = layoutBool(layout, "show_total");
+    const tpAvailable = tpEnabled && tpTeams.some(t=>teamTP(t)!=null);
 
-        if(aliveB!==aliveA) return aliveB-aliveA;
+    let teams = (data.teams || []).map(team=>{
+        let teamNo = Number(team.team_no);
+        if(Number.isFinite(teamNo) && playersByTeam[teamNo]){
+            team = Object.assign({}, team, { players: playersByTeam[teamNo].slice() });
+        } else {
+            team = Object.assign({}, team, { players: (team.players || []).slice() });
+        }
+        return team;
+    }).sort((a,b)=>{
+        if(tpAvailable){
+            let totalA = teamTP(a)||0;
+            let totalB = teamTP(b)||0;
+            if(totalB!==totalA) return totalB-totalA;
 
-        return (b.kills||0)-(a.kills||0);
+            let aliveA = Number(a.alive)||0;
+            let aliveB = Number(b.alive)||0;
+
+            if(aliveB!==aliveA) return aliveB-aliveA;
+
+            return (Number(b.kills)||0)-(Number(a.kills)||0);
+        }
+
+        if((Number(b.kills)||0)!==(Number(a.kills)||0)) return (Number(b.kills)||0)-(Number(a.kills)||0);
+
+        let aliveA = Number(a.alive)||0;
+        let aliveB = Number(b.alive)||0;
+
+        return aliveB-aliveA;
     });
     let html="";
 
     teams.forEach((t,i)=>{
-        let key = rowKey(t.team);
+        let teamNo = Number(t.team_no);
+        let isFinished = (Number(t.alive) === 0);
+        let key = Number.isFinite(teamNo) ? "t" + teamNo : rowKey(t.team_name || t.team);
+        let teamName = t.team_name || t.team || "Team";
         html+=`
-        <div class="row ${t.finished ? 'finished' : 'alive'}" id="team-${key}" data-team-key="${key}">
+        <div class="row ${isFinished ? 'finished' : 'alive'}" id="team-${key}" data-team-key="${key}">
             <div data-col="rank">${i+1}</div>
             <div data-col="logo">${logoImgTag("logo", t, teamLogos)}</div>
             <div data-col="team" class="team">
-                ${t.team}
+                ${teamName}
             </div>
             <div data-col="chicken">${t.chicken||0}</div>
             <div data-col="kills">${t.kills||0}</div>
-            <div data-col="total">${t.total||0}</div>
+            <div data-col="total">${teamTP(t)!=null ? teamTP(t) : "&mdash;"}</div>
             <div data-col="status" class="alive-box">
-                ${aliveBars(t.finished?0:(t.alive||0))}
+                ${aliveBars(isFinished ? 0 : (Number(t.alive)||0))}
             </div>
         </div>`;
     });
@@ -2317,8 +2493,8 @@ if(!popupEnabled){
     popupPlaying = false;
     document.getElementById("finishBanner").classList.remove("show");
     teams.forEach(t=>{
-        if(t.finished){
-            markFinishPopupShown(finishPopupKey(matchNo, t.team));
+        if(Number(t.alive) === 0){
+            markFinishPopupShown(finishPopupKey(matchNo, t.team_name || t.team));
         }
     });
 }
@@ -2336,10 +2512,10 @@ if(popupEnabled) finishEvents.forEach(ev=>{
         markFinishPopupShown(finishPopupKey(matchNo, eventTeam));
         lastFinished = eventTeam;
 
-        let eventRow = { team: eventTeam, team_no: ev.team_no };
+        let eventRow = { team: eventTeam, team_no: ev.team_no, team_name: ev.team_name || ev.team };
         queuePopup(eventTeam, ev.kills || 0, ev.alive_teams || data.alive_teams, getTeamLogoUrl(eventRow, teamLogos));
 
-        let row = document.getElementById("team-"+rowKey(eventTeam));
+        let row = document.getElementById("team-"+rowKeyTeam(eventRow));
         if(row){
             row.classList.add("flash");
             setTimeout(()=>{
@@ -2350,17 +2526,17 @@ if(popupEnabled) finishEvents.forEach(ev=>{
 });
 
 if(popupEnabled) teams.forEach(t=>{
-    if(!t.finished) return;
+    if(Number(t.alive) > 0) return;
 
-    let key = finishPopupKey(matchNo, t.team);
+    let key = finishPopupKey(matchNo, t.team_name || t.team);
 
     if(!shownFinishedTeams.has(key)){
         markFinishPopupShown(key);
-        lastFinished = t.team;
+        lastFinished = t.team_name || t.team;
 
-        queuePopup(t.team, t.kills, data.alive_teams, getTeamLogoUrl(t, teamLogos));
+        queuePopup(t.team_name || t.team, t.kills, data.alive_teams, getTeamLogoUrl(t, teamLogos));
 
-        let row = document.getElementById("team-"+rowKey(t.team));
+        let row = document.getElementById("team-"+rowKeyTeam(t));
 
         if(row){
     row.classList.add("flash");
@@ -2373,16 +2549,27 @@ if(popupEnabled) teams.forEach(t=>{
 });
 
     let topHTML="";
-    if(data.show_top5){
-        (data.top_players||[]).forEach((p,i)=>{
+    const top5Enabled = !!data.show_top5;
+    if(top5Enabled){
+        let topPlayers = Array.isArray(data.top_players) ? data.top_players : [];
+        // DualPC merged state has no top_players[]; derive the top cards from
+        // the authoritative flat players[] (highest kills) when absent.
+        if(topPlayers.length === 0 && Array.isArray(data.players) && data.players.length){
+            topPlayers = data.players
+                .slice()
+                .sort((x,y)=>((Number(y.kills)||0)-(Number(x.kills)||0)))
+                .slice(0, 5);
+        }
+        topPlayers.forEach((p,i)=>{
+            let playerDead = !!(p.finish === true || p.status === "finished" || p.alive === false);
             topHTML+=`
             <div class="top-card">
                 ${logoImgTag("top-logo", p, teamLogos)}
                 <div class="top-text">
                     #${i+1}<br>
-                    ${p.team}<br>
-                    ${p.name}<br>
-                    ${p.kills} KILLS
+                    ${p.team_name || p.team || ("Team" + (p.team_no != null ? p.team_no : ""))}<br>
+                    ${p.player_name || p.name || "?"}<br>
+                    <span class="${playerDead ? 'finished' : ''}">${p.kills} KILLS</span>
                 </div>
             </div>`;
         });
@@ -2428,30 +2615,77 @@ if(popupEnabled) teams.forEach(t=>{
 function fetchData(){
     if(IS_FILE_OVERLAY){
         document.body.classList.add("ready");
+        setOverlayStatus("WAITING FOR LIVE DATA", "open via http(s), not file://");
         document.getElementById("teams").innerHTML = `
             <div class="row alive">
                 <div data-col="rank">!</div>
-                <div data-col="team" class="team">Open this overlay from launcher: Open Local HTML</div>
+                <div data-col="team" class="team">Open overlay via http(s) with ?key=... (or ?live=... for local debug)</div>
                 <div data-col="chicken">-</div>
                 <div data-col="kills">-</div>
                 <div data-col="total">-</div>
                 <div data-col="status" class="alive-box"></div>
             </div>`;
-        console.log("Direct file open cannot read live.json. Use http://localhost:8000/overlay%20-D4T.html from launcher.");
+        console.log("Direct file open cannot fetch live state. Serve this page over http(s) and provide ?key=<CUSTOMER_KEY>.");
+        return;
+    }
+    if(missingKey || !API_BASE_URL){
+        document.body.classList.add("ready");
+        setOverlayStatus("INVALID KEY / CUSTOMER DATA NOT FOUND", "missing ?key=");
+        document.getElementById("teams").innerHTML = `
+            <div class="row alive">
+                <div data-col="rank">!</div>
+                <div data-col="team" class="team">Missing customer key. Use ?key=&lt;CUSTOMER_KEY&gt;</div>
+                <div data-col="chicken">-</div>
+                <div data-col="kills">-</div>
+                <div data-col="total">-</div>
+                <div data-col="status" class="alive-box"></div>
+            </div>`;
         return;
     }
 
-    fetch(API_BASE_URL + "?nocache=" + Date.now(), {
+    setOverlayStatus("CONNECTING");
+    fetch(API_BASE_URL + (API_BASE_URL.includes("?") ? "&" : "?") + "nocache=" + Date.now(), {
         cache: "no-store"
     })
-    .then(r=>{
-        if(!r.ok) throw new Error("HTTP " + r.status);
-        return r.json();
+    .then(async (r)=>{
+        if(r.status === 404){
+            setOverlayStatus("INVALID KEY / CUSTOMER DATA NOT FOUND", "HTTP 404");
+            throw new Error("HTTP 404");
+        }
+        if(!r.ok){
+            setOverlayStatus("CONNECTION ERROR", "HTTP " + r.status);
+            throw new Error("HTTP " + r.status);
+        }
+        let text = await r.text();
+        let data;
+        try {
+            data = JSON.parse(text);
+        } catch(parseErr) {
+            setOverlayStatus("CONNECTION ERROR", "invalid JSON");
+            throw parseErr;
+        }
+        if(!hasRenderableData(data)){
+            setOverlayStatus("WAITING FOR LIVE DATA", "unexpected response shape");
+            document.body.classList.add("ready");
+            return;
+        }
+        const normalized = normalizeOverlayData(data);
+        if(isEmptyLiveData(normalized)){
+            update(normalized); // update() handles waiting state safely
+            return;
+        }
+        setOverlayStatus("LIVE");
+        update(normalized);
     })
-    .then(update)
     .catch(err=>{
         console.log("overlay data error", err);
         document.body.classList.add("ready");
+        // Status already set for known cases; keep generic network fallback.
+        const msg = String(err && err.message || err || "");
+        if(msg.indexOf("HTTP 404") === -1 && msg.indexOf("HTTP ") === -1 && msg.indexOf("JSON") === -1){
+            // network/CORS/DNS/etc.
+            if(!missingKey) setOverlayStatus("CONNECTION ERROR", "network/fetch failed");
+        }
     });
 }
 
