@@ -1508,7 +1508,7 @@ function normalizeLayout(layout){
     if(Number.isNaN(mapTextSize)) mapTextSize = defaultOverlayLayout.map_text_size;
     if(Number.isNaN(mapTextHeight)) mapTextHeight = defaultOverlayLayout.map_text_height;
     if(Number.isNaN(matchTextSize)) matchTextSize = defaultOverlayLayout.match_text_size;
-    tableWidth = Math.max(240, Math.min(560, tableWidth));
+    tableWidth = Math.max(40, Math.min(560, tableWidth));
     tableRowHeight = Math.max(24, Math.min(62, tableRowHeight));
     statusBarWidth = Math.max(10, Math.min(100, statusBarWidth));
     statusBarGap = Math.max(0, Math.min(20, statusBarGap));
@@ -1882,7 +1882,10 @@ applyOverlayLayout = function(layout, aliveTeams){
 applyTableColumns = function(layout){
     let visibleColumns = tableColumns.filter(column => layoutBool(layout, column.field));
     if(!visibleColumns.length) visibleColumns = tableColumns;
-    const gridTemplate = visibleColumns.map(column => `${layout[column.widthKey]}px`).join(" ");
+    const gridTemplate = visibleColumns.map(column => {
+        const width = Number(layout[column.widthKey]);
+        return `minmax(0, ${Number.isFinite(width) && width > 0 ? width : 1}fr)`;
+    }).join(" ");
     document.querySelector(".header").style.gridTemplateColumns = gridTemplate;
     document.querySelectorAll(".row").forEach(row => row.style.gridTemplateColumns = gridTemplate);
     tableColumns.forEach(column => {
